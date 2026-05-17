@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BubbleTris</title>
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.70.0/dist/phaser.min.js"></script>
+  <style>
+    body {
+      margin: 0;
+      background: #050816;
+      overflow: hidden;
+      font-family: Arial, sans-serif;
+    }
+
+    #ui {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      z-index: 10;
+      color: white;
+      font-size: 24px;
+      font-weight: bold;
+    }
+
+    canvas {
+      display: block;
+      margin: 0 auto;
+    }
+  </style>
+</head>
+<body>
+  <div id="ui">Score: <span id="score">0</span></div>
+
+  <script>
+    const config = {
+      type: Phaser.AUTO,
+      width: 420,
+      height: 840,
+      backgroundColor: '#050816',
+      physics: {
+        default: 'arcade'
+      },
+      scene: {
+        preload,
+        create,
+        update
+      }
+    };
+
+    const game = new Phaser.Game(config);
+
+    const COLS = 8;
+    const ROWS = 16;
+    const BUBBLE_SIZE = 48;
+    const GRID_X = 18;
+    const GRID_Y = 40;
+
+    let grid = [];
+    let currentPiece = [];
+    let fallTimer = 0;
+    let moveDelay = 500;
+    let score = 0;
+    let gameOver = false;
+
+    const colors = [
+      0xff4d6d,
+      0x4d96ff,
+      0x6bff95,
+      0xffd93d,
+      0xc77dff
+    ];
+
+    function preload() {}
+
+    function create() {
+      for (let r = 0; r < ROWS; r++) {
+        grid[r] = [];
+        for (let c = 0; c < COLS; c++) {
+          grid[r][c] = null;
+        }
+      }
+
+      drawGrid(this);
+      spawnPiece(this);
+
+      this.input.keyboard.on('keydown-LEFT', () => movePiece(-1));
+      this.input.keyboard.on('keydown-RIGHT', () => movePiece(1));
+      this.input.keyboard.on('keydown-UP', rotatePiece);
+      this.input.keyboard.on('keydown-DOWN', () => dropPiece(this));
+
+      this.input.on('pointerdown', pointer => {
+        if (pointer.x < config.width / 2) {
+          movePiece(-1);
+        } else {
+          movePiece(1);
+        }
+      });
+    }
+
+    function update(time, delta) {
+      if (gameOver) return;
+
+      fallTimer += delta;
+
+      if (fallTimer > moveDelay) {
+        dropPiece(this);
+        fallTimer = 0;
+      }
+    }
+
+    function drawGrid(scene) {
+      const graphics = scene.add.graphics();
+      graphics.lineStyle(1, 0x1f2a44, 1);
+
+      for (let c = 0; c <= COLS; c++) {
+        graphics.moveTo(GRID_X + c * BUBBLE_SIZE, GRID_Y);
+        graphics.lineTo(GRID_X + c * BUBBLE_SIZE, GRID_Y + ROWS * BUBBLE_SIZE);
+      }
+
+      for (let r = 0; r <= ROWS; r++) {
+        graphics.moveTo(GRID_X, GRID_Y + r * BUBBLE_SIZE);
+        graphics.lineTo(GRID_X + COLS * BUBBLE_SIZE, GRID_Y + r * BUBBLE_SIZE);
+      }
+
+      graphics.strokePath();
+    }
+
+    function spawnPiece(scene) {
+      currentPiece = [];
+
+      const startCol = 3;
+
+      for (let i = 0; i < 3; i++) {
+        const color = Phaser.Utils.Array.GetRandom(colors);
+
+        const bubble = scene.add.circle(
+          GRID_X + startCol * BUBBLE_SIZE + BUBBLE_SIZE / 2,
+          GRID_Y + i * BUBBLE_SIZE + BUBBLE_SIZE / 2,
+          20,
+          color
+        );
+
+        bubble.gridX = startCol;
+        bubble.gridY = i;
+        bubble.colorValue = color;
+
+        currentPiece.push(bubble);
+      }
+
+      if (isBlocked(startCol, 0)) {
+        endGame(scene);
+      }
+    }
+
+    function movePiece(dir) {
+      if (gameOver) return;
+
+      for (const bubble of currentPiece) {
+        const nx = bubble.gridX + dir;
+
+        if (nx < 0 || nx >= COLS) {
+          return;
+        }
+
+        if (grid[bubble.gridY][nx]) {
+          return;
+        }
+      }
+
+      for (const bubble of currentPiece) {
+        bubble.gridX += dir;
+        bubble.x += dir * BUBBLE_SIZE;
+      }
+    }
+
+    function rotatePiece() {
+      currentPiece.reverse();
+    }
+
+    function dropPiece(scene) {
+      let canMove = true;
+
+      for (const bubble of currentPiece) {
+        const ny = bubble.gridY + 1;
+
+        if (ny >= ROWS || grid[ny][bubble.gridX]) {
+          canMove = false;
+          break;
+        }
+      }
+
+      if (canMove) {
+        for (const bubble of currentPiece) {
+          bubble.gridY += 1;
+          bubble.y += BUBBLE_SIZE;
+        }
+      } else {
+        lockPiece(scene);
+      }
+    }
+
+    function lockPiece(scene) {
+      for (const bubble of currentPiece) {
+        grid[bubble.gridY][bubble.gridX] = bubble;
+      }
+
+      checkMatches(scene);
+      collapseColumns();
+      spawnPiece(scene);
+    }
+
+    function checkMatches(scene) {
+      let visited = new Set();
+
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          const bubble = grid[r][c];
+
+          if (!bubble || visited.has(bubble)) continue;
+
+          const cluster = [];
+          floodFill(r, c, bubble.colorValue, cluster, visited);
+
+          if (cluster.length >= 3) {
+            popCluster(scene, cluster);
+          }
+        }
+      }
+    }
+
+    function floodFill(r, c, color, cluster, visited) {
+      if (r < 0 || r >= ROWS || c < 0 || c >= COLS) return;
+
+      const bubble = grid[r][c];
+
+      if (!bubble) return;
+      if (bubble.colorValue !== color) return;
+      if (visited.has(bubble)) return;
+
+      visited.add(bubble);
+      cluster.push(bubble);
+
+      floodFill(r + 1, c, color, cluster, visited);
+      floodFill(r - 1, c, color, cluster, visited);
+      floodFill(r, c + 1, color, cluster, visited);
+      floodFill(r, c - 1, color, cluster, visited);
+    }
+
+    function popCluster(scene, cluster) {
+      score += cluster.length * 10;
+      document.getElementById('score').innerText = score;
+
+      cluster.forEach(bubble => {
+        scene.tweens.add({
+          targets: bubble,
+          scale: 1.5,
+          alpha: 0,
+          duration: 150,
+          onComplete: () => {
+            grid[bubble.gridY][bubble.gridX] = null;
+            bubble.destroy();
+          }
+        });
+      });
+
+      scene.cameras.main.shake(100, 0.003);
+    }
+
+    function collapseColumns() {
+      for (let c = 0; c < COLS; c++) {
+        for (let r = ROWS - 1; r >= 0; r--) {
+          if (!grid[r][c]) {
+            for (let k = r - 1; k >= 0; k--) {
+              if (grid[k][c]) {
+                grid[r][c] = grid[k][c];
+                grid[k][c] = null;
+
+                grid[r][c].gridY = r;
+                grid[r][c].y = GRID_Y + r * BUBBLE_SIZE + BUBBLE_SIZE / 2;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    function isBlocked(x, y) {
+      return grid[y][x] !== null;
+    }
+
+    function endGame(scene) {
+      gameOver = true;
+
+      const text = scene.add.text(
+        config.width / 2,
+        config.height / 2,
+        'GAME OVER',
+        {
+          fontSize: '42px',
+          color: '#ffffff',
+          fontStyle: 'bold'
+        }
+      );
+
+      text.setOrigin(0.5);
+    }
+  </script>
+</body>
+</html>
